@@ -23,6 +23,7 @@ flaml[automl]
 
 # --- Experiment tracking and model registry ---
 mlflow
+skops              # MLflow 3's default (safer-than-pickle) format for saving sklearn models
 
 # --- Orchestration ---
 prefect
