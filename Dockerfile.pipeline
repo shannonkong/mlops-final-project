@@ -1,0 +1,19 @@
+# Image for the weekly pipeline (Prefect flow + training). docker-compose.yml also uses it to run the
+# MLflow and Prefect servers, so client and server versions always match requirements.txt.
+FROM python:3.12-slim
+
+# libgomp1: OpenMP runtime that LightGBM needs
+RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY pyproject.toml .
+COPY src/ src/
+COPY flows/ flows/
+
+ENV PYTHONUNBUFFERED=1
+# Data comes from the ./data folder mounted by docker-compose; DVC stays on the host (see README)
+CMD ["python", "-m", "flows.weekly_flow", "--serve", "--no-dvc"]

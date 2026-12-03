@@ -93,3 +93,49 @@ def test_summary_counts(df):
     summary = c.runtime_source_summary(c.fill_runtime(df))
     assert summary[c.SOURCE_NETFLIX] == 3
     assert summary.sum() == len(df)
+
+
+# =============================================================================
+# TMDB runtime (4th source) and views
+# =============================================================================
+
+
+def titles_table(rows):
+    """Minimal TMDB titles table: (title_key, status, confidence, tmdb_runtime_h, mismatch, season_pattern)."""
+    return pd.DataFrame(
+        rows, columns=["title_key", "lookup_status", "match_confidence", "tmdb_runtime_h", "runtime_mismatch",
+                       "season_pattern"]
+    )
+
+
+def test_tmdb_runtime_fills_what_netflix_cannot(df):
+    titles = titles_table([
+        ("TV (Non-English) | Drama D | Season 1", "matched", "high", 12.0, pd.NA, "Season N"),
+        ("TV (Non-English) | Drama A | Season 1", "matched", "high", 99.0, 0, "Season N"),  # Netflix wins
+    ])
+    out = c.fill_runtime(df, titles)
+    assert out.loc[4, "runtime_source"] == c.SOURCE_TMDB and out.loc[4, "runtime_filled"] == 12.0
+    assert out.loc[0, "runtime_filled"] == 30.0
+
+
+@pytest.mark.parametrize(
+    "status, confidence, mismatch, pattern",
+    [("matched", "low", pd.NA, "Season N"), ("no_match", None, pd.NA, None),
+     ("matched", "high", 1, "Season N"), ("matched", "high", pd.NA, "Part N")],
+)
+def test_untrustworthy_tmdb_runtime_is_not_used(df, status, confidence, mismatch, pattern):
+    titles = titles_table([("TV (Non-English) | Drama D | Season 1", status, confidence, 12.0, mismatch, pattern)])
+    assert c.fill_runtime(df, titles).loc[4, "runtime_source"] == c.SOURCE_MISSING
+
+
+def test_views_derived_from_runtime_before_the_switch(df):
+    out = c.fill_views(c.fill_runtime(df))
+    assert out.loc[2, "views_source"] == c.SOURCE_DERIVED_FROM_RUNTIME
+    assert out.loc[2, "weekly_views_filled"] == pytest.approx(8_000_000 / 8.0)
+    assert out.loc[0, "views_source"] == c.SOURCE_NETFLIX and out.loc[0, "weekly_views_filled"] == 1_000_000
+    assert out.loc[4, "views_source"] == c.SOURCE_MISSING and np.isnan(out.loc[4, "weekly_views_filled"])
+
+
+def test_clean_runs_both_steps(df):
+    out = c.clean(df)
+    assert {"runtime_filled", "runtime_source", "weekly_views_filled", "views_source"} <= set(out.columns)
