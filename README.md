@@ -80,32 +80,87 @@ Create a `.env` file in the project root (it is ignored by Git, so never commit 
 ```
 TMDB_API_KEY=your_key_here
 MLFLOW_TRACKING_URI=http://localhost:5000
+# Optional: keep the TMDB response cache outside OneDrive/Dropbox
+# TMDB_CACHE_DIR=C:/tmdb_cache
 ```
+
+Without a TMDB key the pipeline still runs: it skips the TMDB lookup and uses the existing titles table.
 
 ### 4. Start the services
 
-_TODO: confirm once `docker-compose.yml` is complete._
+With Docker Desktop running (the first build takes a few minutes):
 
 ```bash
-docker compose up
+docker compose up --build        # add -d to run in the background
 ```
 
 | Service | URL |
 | --- | --- |
 | MLflow UI | http://localhost:5000 |
 | Prefect UI | http://localhost:4200 |
-| Prediction API docs | http://localhost:8000/docs |
+| Prediction API docs | _TODO: http://localhost:8000/docs once the API service is added_ |
 | Monitoring dashboard | _TODO_ |
+
+The `pipeline` container serves the weekly flow on its schedule (Tuesdays 12:00 Chicago time). The containers read and write the `./data` folder on your machine, so DVC keeps working from your normal terminal.
+
+Stop everything with `docker compose down`. Don't add `-v`: that deletes the MLflow and Prefect data, including registered models.
 
 ## Running the pipeline
 
-_TODO: confirm the command once the flow is built._
+The Prefect flow in `flows/weekly_flow.py` runs every step in order:
+
+1. **ingest**: download this week's Netflix Top 10 snapshot to `data/raw/` (one per day; reruns reuse it)
+2. **tmdb**: look up new titles on TMDB → `data/external/tmdb_titles.parquet`
+3. **prepare**: Pandera validation → clean → features → time split → rank baseline → `data/processed/`
+4. **dvc**: `dvc add` + `dvc push` the new data versions
+5. **train**: FLAML AutoML with MLflow tracking; the model is registered only if it beats the baseline's PR-AUC on the same validation weeks
+6. **monitor**: drift report (_TODO: once `src/monitor.py` exists_)
+7. **report**: a run summary in the Prefect UI (**Artifacts** tab)
+
+### With Docker
+
+In the Prefect UI (http://localhost:4200), go to **Deployments → netflix-top10-weekly / weekly → Run**, or:
 
 ```bash
-python flows/weekly_flow.py
+docker compose exec pipeline python -m flows.weekly_flow --no-dvc
 ```
 
-This runs ingest → validate → build features → train → evaluate → register → monitor. A model is registered only if it beats the baseline PR-AUC.
+### Without Docker
+
+Open three terminals in the repo root, each with the environment activated:
+
+| Terminal | Command |
+| --- | --- |
+| 1 | `mlflow server --port 5000` |
+| 2 | `prefect server start` |
+| 3 | `prefect config set PREFECT_API_URL=http://127.0.0.1:4200/api` (once), then `python -m flows.weekly_flow --no-dvc` |
+
+Options:
+
+```bash
+python -m flows.weekly_flow                     # with dvc add + dvc push
+python -m flows.weekly_flow --time-budget 300   # longer model search (default 60 seconds)
+python -m flows.weekly_flow --no-tmdb           # v1.0.0 features only
+python -m flows.weekly_flow --serve             # register the weekly schedule and wait for runs
+```
+
+### Running one step at a time
+
+```bash
+python -m src.ingest       # download this week's snapshot
+python -m src.tmdb         # look up new titles on TMDB
+python -m src.prepare      # validate, clean, build features, split, baseline
+python -m src.train        # FLAML search + MLflow + registry gate
+```
+
+### Versioning the data after a run
+
+```bash
+dvc add data/raw data/external/tmdb_titles.parquet data/processed
+dvc push
+```
+
+Then commit the updated `.dvc` pointer files in a pull request, so the code and the data version it used stay together.
 
 ## Using the API
 
