@@ -1,0 +1,14 @@
+# Keep secrets, data and local clutter out of the image
+.env
+.dvc/config.local
+.git
+data/
+mlruns/
+mlartifacts/
+notebooks/
+**/__pycache__
+.pytest_cache
+.ruff_cache
+*.xlsx
+scratch.py
+tmdb_review.txt

@@ -14,6 +14,8 @@ Each week, Netflix publishes its global Top 10 lists, but a title's current rank
 - **Metric:** PR-AUC, compared against a rank-based baseline (titles ranked 1–5 survive)
 - **Data:** [Netflix Top 10](https://www.netflix.com/tudum/top10) weekly lists (June 2021 onward), optionally enriched with metadata from the [TMDB API](https://developer.themoviedb.org/)
 
+This product uses the TMDB API but is not endorsed or certified by TMDB.
+
 ## Architecture
 
 _TODO: add the architecture diagram image here._
