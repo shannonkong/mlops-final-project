@@ -196,6 +196,16 @@ def test_predictions_are_logged(client, log_dir):
     assert (logged["model_version"] == "dummy").all()
 
 
+def test_log_folder_stays_readable_when_title_key_is_sometimes_missing(client, log_dir):
+    # The first file has no title_key at all, the second has one: all files must share one column type.
+    client.post("/predict", json=VALID)
+    client.post("/predict", json={**VALID, "title_key": "Films (English) | X | N/A"})
+
+    logged = pd.read_parquet(log_dir)  # fails if the title_key column types differ between files
+    assert len(logged) == 2
+    assert logged["title_key"].isna().sum() == 1
+
+
 def test_rejected_requests_are_not_logged(client, log_dir):
     client.post("/predict", json={**VALID, "weekly_rank": 11})
     assert not log_dir.exists() or not list(log_dir.glob("*.parquet"))

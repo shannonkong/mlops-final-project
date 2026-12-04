@@ -88,7 +88,9 @@ def create_app(holder: ModelHolder | None = None, log_dir: str | Path | None = N
 
         try:  # a logging problem must never break a prediction
             logged = frame.assign(
-                title_key=[item.title_key for item in items],
+                # Always a string column, even if every title_key is missing: otherwise such a file
+                # stores the column as "null" and the log folder can no longer be read as one table.
+                title_key=pd.array([item.title_key for item in items], dtype="string"),
                 survival_probability=probs,
                 model_version=model.version,
                 endpoint=endpoint,
