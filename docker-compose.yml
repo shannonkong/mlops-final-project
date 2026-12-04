@@ -75,6 +75,7 @@ services:
       MLFLOW_TRACKING_URI: http://mlflow:5000
       MODEL_URI: models:/netflix-survival@champion   # serve whichever version is champion
       PREDICTION_LOG_DIR: /app/logs/predictions       # one parquet file per request
+      MODEL_SOURCE: ${MODEL_SOURCE:-registry}         # MODEL_SOURCE=dummy serves the rank baseline (no model needed)
     volumes:
       # - ./data/external:/app/data/external:ro       # TMDB titles table: only needed once a v1.1.0 model is served
       - prediction-logs:/app/logs                     # predictions, read by monitoring
