@@ -53,7 +53,7 @@ _TODO: add the architecture diagram image here._
 
 - Python 3.12
 - Git
-- Docker Desktop
+- Docker (Docker Desktop, or Colima on a Mac)
 - Access to the team's DVC remote (ask a teammate for credentials)
 
 ### 1. Clone and set up the environment
@@ -79,7 +79,7 @@ Create a `.env` file in the project root (it is ignored by Git, so never commit 
 
 ```
 TMDB_API_KEY=your_key_here
-MLFLOW_TRACKING_URI=http://localhost:5000
+MLFLOW_TRACKING_URI=http://127.0.0.1:5000   # 127.0.0.1, not localhost: see "Troubleshooting on a Mac"
 # Optional: keep the TMDB response cache outside OneDrive/Dropbox
 # TMDB_CACHE_DIR=C:/tmdb_cache
 ```
@@ -96,10 +96,11 @@ docker compose up --build        # add -d to run in the background
 
 A new MLflow server starts empty. A model appears in its registry once the weekly flow, or
 `python -m src.train`, registers one that beats the baseline (it gets the alias `champion`).
-Once the `api` service is added to `docker-compose.yml`, tell it to load the newest champion:
+The `api` service starts without a model and answers `503` until a champion exists. After training,
+tell it to load the newest champion:
 
 ```bash
-curl -X POST http://localhost:8000/model/reload                 # or: docker compose restart api
+curl -X POST http://127.0.0.1:8000/model/reload                 # or: docker compose restart api
 ```
 
 To try the API without a trained model, serve the rank baseline instead:
@@ -115,6 +116,14 @@ To try the API without a trained model, serve the rank baseline instead:
 The `pipeline` container serves the weekly flow on its schedule (Tuesdays 12:00 Chicago time). The containers read and write the `./data` folder on your machine, so DVC keeps working from your normal terminal.
 
 Stop everything with `docker compose down`. Don't add `-v`: that deletes the MLflow and Prefect data, including registered models.
+
+### Troubleshooting on a Mac
+
+- **MLflow answers `403` with an empty reply.** macOS AirPlay Receiver listens on port 5000 and answers
+  instead of MLflow (`curl -i http://127.0.0.1:5000/health` shows `Server: AirTunes`). Turn it off in
+  System Settings, General, AirDrop & Handoff, AirPlay Receiver, then run `docker compose down` and
+  `docker compose up -d`. Use `127.0.0.1` rather than `localhost` in URLs and in `.env`.
+- **`pytest` or `src.train` fails with `libomp.dylib` / XGBoost errors.** Run `brew install libomp`.
 
 ## Running the pipeline
 
@@ -203,9 +212,22 @@ curl -X POST http://localhost:8000/predict -H "Content-Type: application/json" -
 field, or a wrong type gets a `422` and never reaches the model. If no model is loaded the API
 answers `503`.
 
-Every prediction is saved to `monitoring/logs/predictions/` (one parquet file per request: inputs,
-prediction, model version, time, endpoint). Read it all with
-`pandas.read_parquet("monitoring/logs/predictions")`.
+Every prediction is saved as a parquet file, one file per request, with 17 columns: `logged_at`
+(UTC time), the 12 features, `title_key` (blank if not sent), `survival_probability`,
+`model_version` and `endpoint`. Rejected requests (422) and requests that find no model (503)
+are not logged.
+
+- **Under Docker Compose** the files are in the `prediction-logs` volume, at `/app/logs/predictions`
+  inside the `api` container. A monitoring container can mount that volume (`prediction-logs:/app/logs:ro`).
+  To read them from your own computer, copy them out first:
+
+  ```bash
+  mkdir -p monitoring/logs
+  docker compose cp api:/app/logs/predictions monitoring/logs/predictions_copy
+  ```
+
+  then `pandas.read_parquet("monitoring/logs/predictions_copy")` reads them all as one table.
+- **Running the API without Docker** (`uvicorn api.main:app`) writes to `monitoring/logs/predictions/`.
 
 ## Monitoring and drift testing
 
