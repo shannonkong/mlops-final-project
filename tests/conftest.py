@@ -52,3 +52,42 @@ def make_raw(n_weeks: int = 30, start: str = "2023-04-02", seed: int = 0) -> pd.
 @pytest.fixture
 def raw_df():
     return make_raw()
+
+
+def make_titles(raw: pd.DataFrame) -> pd.DataFrame:
+    """A TMDB titles table for ``raw``, shaped like src.tmdb's output and passing its schema.
+
+    Every third title is unmatched, every fifth matched one is low confidence; matched
+    titles are dramas rated "teen", released 30 days before they first charted.
+    """
+    from src import tmdb
+
+    records = []
+    for i, (_, title) in enumerate(tmdb.titles_from_raw(raw).iterrows()):
+        rec = tmdb._empty_record(title)
+        if i % 3 == 0:
+            rec.update(lookup_status="no_match", match_rule="no results")
+        else:
+            rec.update(
+                lookup_status="matched",
+                match_rule=tmdb.RULE_EXACT,
+                match_confidence="low" if i % 5 == 0 else "high",
+                tmdb_id=1000 + i,
+                tmdb_name=title["show_title"],
+                rating_group="teen",
+                is_netflix_original=1,
+                **{**dict.fromkeys(tmdb.GENRE_COLUMNS, 0), "genre_drama": 1},
+                **dict.fromkeys(tmdb.KEYWORD_COLUMNS, 0),
+                tmdb_runtime_h=8.0 if title["is_tv"] else 2.0,
+                release_date=title["first_week"] - pd.Timedelta(days=30),
+            )
+            if title["is_tv"]:
+                rec.update(season_pattern="Season N", season_number=1, season_resolved=True,
+                           episode_count=8, episodes_missing_runtime=0, avg_episode_minutes=60.0)
+        records.append(rec)
+    return tmdb.titles_schema.validate(tmdb._to_table(records), lazy=True)
+
+
+@pytest.fixture
+def titles_df(raw_df):
+    return make_titles(raw_df)

@@ -1,0 +1,94 @@
+# The whole system on one machine:  docker compose up --build
+#   MLflow UI   http://localhost:5000   experiment tracking + model registry
+#   Prefect UI  http://localhost:4200   flow runs, schedule, logs, weekly report (Artifacts tab)
+#   pipeline    serves the weekly flow (Tuesdays 12:00 Chicago); trigger a run now from the Prefect UI
+#               (Deployments -> netflix-top10-weekly/weekly -> Run) or:
+#               docker compose exec pipeline python -m flows.weekly_flow --no-dvc
+#
+# Data lives in ./data on your computer (mounted into the containers), so DVC keeps working
+# from your normal terminal: after a run, `dvc add ...` / `dvc push` as usual.
+# Secrets: TMDB_API_KEY comes from .env (never copied into the image).
+
+x-pipeline-image: &pipeline-image
+  build:
+    context: .
+    dockerfile: Dockerfile.pipeline
+  image: netflix-survival-pipeline
+
+services:
+  mlflow:
+    <<: *pipeline-image
+    command: >
+      mlflow server --host 0.0.0.0 --port 5000
+      --backend-store-uri sqlite:////mlflow/mlflow.db
+      --artifacts-destination /mlflow/artifacts
+      --allowed-hosts "mlflow,mlflow:5000,localhost,localhost:5000,127.0.0.1,127.0.0.1:5000"
+    ports:
+      - "5000:5000"
+    volumes:
+      - mlflow-data:/mlflow
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  prefect:
+    <<: *pipeline-image
+    command: prefect server start --host 0.0.0.0 --port 4200
+    ports:
+      - "4200:4200"
+    volumes:
+      - prefect-data:/root/.prefect
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:4200/api/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  pipeline:
+    <<: *pipeline-image
+    command: python -m flows.weekly_flow --serve --no-dvc
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      PREFECT_API_URL: http://prefect:4200/api
+      TMDB_CACHE_DIR: /app/data/external/tmdb_cache  # overrides a Windows path in .env
+    volumes:
+      - ./data:/app/data
+    depends_on:
+      mlflow:
+        condition: service_healthy
+      prefect:
+        condition: service_healthy
+
+  # --- Added when the API teammate's api/Dockerfile is on main -------------------------------
+  # api:
+  #   build: ./api
+  #   ports:
+  #     - "8000:8000"
+  #   environment:
+  #     MLFLOW_TRACKING_URI: http://mlflow:5000
+  #     MODEL_URI: models:/netflix-survival@champion   # serve whichever version is champion
+  #   volumes:
+  #     - ./data/external:/app/data/external:ro         # TMDB titles table, for v1.1.0 models
+  #     - prediction-logs:/app/logs                     # predictions, read by monitoring
+  #   depends_on:
+  #     mlflow:
+  #       condition: service_healthy
+
+  # --- Added when the monitoring teammate's dashboard is ready --------------------------------
+  # monitoring:
+  #   build: ./monitoring
+  #   ports:
+  #     - "8501:8501"
+  #   volumes:
+  #     - ./data:/app/data:ro
+  #     - prediction-logs:/app/logs:ro
+
+volumes:
+  mlflow-data:
+  prefect-data:
+  # prediction-logs:
