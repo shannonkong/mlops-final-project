@@ -1,17 +1,18 @@
 # Libraries for the API's Docker image only (the full project list is in the root requirements.txt).
 #
-# IMPORTANT: scikit-learn, lightgbm and mlflow must match the versions used to TRAIN the model,
-# or loading the model can fail or give different numbers. Find them on the training computer with:
-#     pip list | grep -i -E "scikit-learn|lightgbm|mlflow|skops|numpy|pandas"
-# then pin them below, e.g. scikit-learn==1.7.2
+# scikit-learn, lightgbm, mlflow, skops, numpy, pandas and pyarrow are pinned to the versions the
+# model was trained and tested with. A different version can fail to load the model or change its
+# output. If you retrain in a new environment, check them with:
+#     pip list | grep -i -E "scikit-learn|lightgbm|mlflow|skops|numpy|pandas|pyarrow"
+# and update the pins below to match.
 
 fastapi
 uvicorn[standard]
 pydantic
-pandas
-numpy
-pyarrow
-scikit-learn
-lightgbm
-mlflow
-skops
+pandas==3.1.2
+numpy==2.5.5
+pyarrow==26.0.1
+scikit-learn==1.9.1
+lightgbm==4.7.0
+mlflow==3.18.0
+skops==0.16.0

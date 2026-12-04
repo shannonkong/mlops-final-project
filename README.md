@@ -109,7 +109,7 @@ To try the API without a trained model, serve the rank baseline instead:
 | --- | --- |
 | MLflow UI | http://localhost:5000 |
 | Prefect UI | http://localhost:4200 |
-| Prediction API docs | _TODO: http://localhost:8000/docs once the API service is added_ |
+| Prediction API docs | http://localhost:8000/docs |
 | Monitoring dashboard | _TODO_ |
 
 The `pipeline` container serves the weekly flow on its schedule (Tuesdays 12:00 Chicago time). The containers read and write the `./data` folder on your machine, so DVC keeps working from your normal terminal.
