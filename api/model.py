@@ -7,6 +7,7 @@ development and for tests.
 
 Settings come from environment variables:
     MLFLOW_TRACKING_URI   where the MLflow server is (default http://127.0.0.1:5000)
+    MODEL_URI             e.g. models:/netflix-survival@champion (wins over the next two if set)
     MODEL_NAME            registered model name (default netflix-survival)
     MODEL_ALIAS           alias to serve (default champion)
     MODEL_SOURCE          "registry" (default) or "dummy"
@@ -69,13 +70,32 @@ def load_registry_model(name: str, alias: str, tracking_uri: str) -> ServedModel
     return ServedModel(predict, name, alias, str(version.version), (version.tags or {}).get("semver"), "registry")
 
 
+def parse_model_uri(uri: str) -> tuple[str, str]:
+    """Split ``models:/netflix-survival@champion`` into ("netflix-survival", "champion").
+
+    Only the alias form is accepted, because serving "whichever version is champion" is the point.
+    """
+    prefix = "models:/"
+    if not uri.startswith(prefix) or "@" not in uri:
+        raise ValueError(f"MODEL_URI must look like models:/<name>@<alias>, got {uri!r}")
+    name, alias = uri[len(prefix):].split("@", 1)
+    if not name or not alias:
+        raise ValueError(f"MODEL_URI must look like models:/<name>@<alias>, got {uri!r}")
+    return name, alias
+
+
 def default_loader() -> ServedModel:
     """Build the model from environment settings."""
     if os.getenv("MODEL_SOURCE", "registry") == "dummy":
         return dummy_model()
+    if os.getenv("MODEL_URI"):  # one setting instead of two; takes priority over MODEL_NAME/MODEL_ALIAS
+        name, alias = parse_model_uri(os.environ["MODEL_URI"])
+    else:
+        name = os.getenv("MODEL_NAME", DEFAULT_MODEL_NAME)
+        alias = os.getenv("MODEL_ALIAS", DEFAULT_ALIAS)
     return load_registry_model(
-        name=os.getenv("MODEL_NAME", DEFAULT_MODEL_NAME),
-        alias=os.getenv("MODEL_ALIAS", DEFAULT_ALIAS),
+        name=name,
+        alias=alias,
         tracking_uri=os.getenv("MLFLOW_TRACKING_URI", DEFAULT_TRACKING_URI),
     )
 

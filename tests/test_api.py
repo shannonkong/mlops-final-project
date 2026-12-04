@@ -19,7 +19,7 @@ from mlflow.tracking import MlflowClient
 from sklearn.linear_model import LogisticRegression
 
 from api.main import create_app
-from api.model import ModelHolder, dummy_model, load_registry_model
+from api.model import ModelHolder, dummy_model, load_registry_model, parse_model_uri
 from api.schemas import FEATURES
 from src.clean import clean
 from src.features import FEATURE_COLUMNS, LABEL, build_features
@@ -55,6 +55,13 @@ def client(log_dir):
     holder = ModelHolder(dummy_model)
     with TestClient(create_app(holder, log_dir)) as c:  # `with` runs the startup load
         yield c
+
+
+def test_model_uri_is_split_into_name_and_alias():
+    assert parse_model_uri("models:/netflix-survival@champion") == ("netflix-survival", "champion")
+    for bad in ["netflix-survival@champion", "models:/netflix-survival", "models:/@champion", "models:/x@"]:
+        with pytest.raises(ValueError, match="MODEL_URI"):
+            parse_model_uri(bad)
 
 
 def test_api_features_match_the_training_features():
