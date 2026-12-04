@@ -1,0 +1,17 @@
+# Libraries for the API's Docker image only (the full project list is in the root requirements.txt).
+#
+# IMPORTANT: scikit-learn, lightgbm and mlflow must match the versions used to TRAIN the model,
+# or loading the model can fail or give different numbers. Find them on the training computer with:
+#     pip list | grep -i -E "scikit-learn|lightgbm|mlflow|skops|numpy|pandas"
+# then pin them below, e.g. scikit-learn==1.7.2
+
+fastapi
+uvicorn[standard]
+pydantic
+pandas
+numpy
+pyarrow
+scikit-learn
+lightgbm
+mlflow
+skops
