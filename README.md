@@ -94,11 +94,22 @@ With Docker Desktop running (the first build takes a few minutes):
 docker compose up --build        # add -d to run in the background
 ```
 
+A new MLflow server starts empty. A model appears in its registry once the weekly flow, or
+`python -m src.train`, registers one that beats the baseline (it gets the alias `champion`).
+Once the `api` service is added to `docker-compose.yml`, tell it to load the newest champion:
+
+```bash
+curl -X POST http://localhost:8000/model/reload                 # or: docker compose restart api
+```
+
+To try the API without a trained model, serve the rank baseline instead:
+`MODEL_SOURCE=dummy docker compose up --build`.
+
 | Service | URL |
 | --- | --- |
 | MLflow UI | http://localhost:5000 |
 | Prefect UI | http://localhost:4200 |
-| Prediction API docs | _TODO: http://localhost:8000/docs once the API service is added_ |
+| Prediction API docs | http://localhost:8000/docs |
 | Monitoring dashboard | _TODO_ |
 
 The `pipeline` container serves the weekly flow on its schedule (Tuesdays 12:00 Chicago time). The containers read and write the `./data` folder on your machine, so DVC keeps working from your normal terminal.
@@ -170,8 +181,31 @@ Then commit the updated `.dvc` pointer files in a pull request, so the code and 
 | `POST /predict/batch` | Survival probabilities for many titles |
 | `GET /health` | Service health check |
 | `GET /model` | Which model version is serving |
+| `POST /model/reload` | Load the current `champion` again (after a promotion) |
 
-_TODO: add an example request and response._
+A request holds the 12 features of one title-week, built exactly as in `src/features.py`
+(`FEATURE_COLUMNS`). `title_key` is optional. Interactive docs: http://localhost:8000/docs
+
+```bash
+curl -X POST http://localhost:8000/predict -H "Content-Type: application/json" -d '{
+  "title_key": "Films (English) | Animals | N/A",
+  "weekly_rank": 1, "prev_rank": 3, "rank_change": 2, "on_list_last_week": 1,
+  "log_hours": 17.83, "hours_change": 0.85, "hours_vs_cutoff": 2.29, "list_share": 0.44,
+  "weeks_in_top_10": 2, "week_of_year": 42, "is_tv": 0, "is_english": 1
+}'
+```
+
+```json
+{"title_key": "Films (English) | Animals | N/A", "survival_probability": 0.93, "model_version": "1"}
+```
+
+(The numbers above are an example.) Anything outside the feature limits, a missing or misspelled
+field, or a wrong type gets a `422` and never reaches the model. If no model is loaded the API
+answers `503`.
+
+Every prediction is saved to `monitoring/logs/predictions/` (one parquet file per request: inputs,
+prediction, model version, time, endpoint). Read it all with
+`pandas.read_parquet("monitoring/logs/predictions")`.
 
 ## Monitoring and drift testing
 

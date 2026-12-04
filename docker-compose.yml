@@ -64,20 +64,24 @@ services:
       prefect:
         condition: service_healthy
 
-  # --- Added when the API teammate's api/Dockerfile is on main -------------------------------
-  # api:
-  #   build: ./api
-  #   ports:
-  #     - "8000:8000"
-  #   environment:
-  #     MLFLOW_TRACKING_URI: http://mlflow:5000
-  #     MODEL_URI: models:/netflix-survival@champion   # serve whichever version is champion
-  #   volumes:
-  #     - ./data/external:/app/data/external:ro         # TMDB titles table, for v1.1.0 models
-  #     - prediction-logs:/app/logs                     # predictions, read by monitoring
-  #   depends_on:
-  #     mlflow:
-  #       condition: service_healthy
+  # --- Prediction API (api/Dockerfile) --------------------------------------------------------
+  # Docs: http://localhost:8000/docs. If no champion model is registered yet it answers 503 and
+  # retries; after training, load it with: curl -X POST http://localhost:8000/model/reload
+  api:
+    build: ./api
+    ports:
+      - "8000:8000"
+    environment:
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MODEL_URI: models:/netflix-survival@champion   # serve whichever version is champion
+      PREDICTION_LOG_DIR: /app/logs/predictions       # one parquet file per request
+      MODEL_SOURCE: ${MODEL_SOURCE:-registry}         # MODEL_SOURCE=dummy serves the rank baseline (no model needed)
+    volumes:
+      # - ./data/external:/app/data/external:ro       # TMDB titles table: only needed once a v1.1.0 model is served
+      - prediction-logs:/app/logs                     # predictions, read by monitoring
+    depends_on:
+      mlflow:
+        condition: service_healthy
 
   # --- Added when the monitoring teammate's dashboard is ready --------------------------------
   # monitoring:
@@ -91,4 +95,4 @@ services:
 volumes:
   mlflow-data:
   prefect-data:
-  # prediction-logs:
+  prediction-logs:
