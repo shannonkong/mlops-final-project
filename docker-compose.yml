@@ -56,6 +56,8 @@ services:
       MLFLOW_TRACKING_URI: http://mlflow:5000
       PREFECT_API_URL: http://prefect:4200/api
       TMDB_CACHE_DIR: /app/data/external/tmdb_cache  # overrides a Windows path in .env
+      OPENBLAS_NUM_THREADS: "1"   # avoids OpenBLAS's per-core buffer failure in Docker
+      MKL_NUM_THREADS: "1"
     volumes:
       - ./data:/app/data
     depends_on:
@@ -78,7 +80,7 @@ services:
       MODEL_SOURCE: ${MODEL_SOURCE:-registry}         # MODEL_SOURCE=dummy serves the rank baseline (no model needed)
     volumes:
       # - ./data/external:/app/data/external:ro       # TMDB titles table: only needed once a v1.1.0 model is served
-      - prediction-logs:/app/logs                     # predictions, read by monitoring
+      - ./monitoring/logs:/app/logs
     depends_on:
       mlflow:
         condition: service_healthy
@@ -95,4 +97,3 @@ services:
 volumes:
   mlflow-data:
   prefect-data:
-  prediction-logs:
