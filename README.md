@@ -61,16 +61,24 @@ _TODO: add the architecture diagram image here._
 ```bash
 git clone https://github.com/<your-username>/<repo-name>.git
 cd <repo-name>
-python -m venv .venv
+python3 -m venv .venv            # Windows: python -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-pip install --upgrade pyopenssl cryptography   # works around a DVC Google Drive bug
+pip install --upgrade pyopenssl "cryptography<51"   # works around a DVC Google Drive bug
 ```
+
+Check that the prompt starts with `(.venv)`. If `pytest` or `dvc` later run from the wrong
+environment, run `rehash` (zsh) or open a new terminal.
 
 ### 2. Get the data
 
+Set the team's Google Drive credentials first (ask a teammate for the two values; they are
+local-only, so never commit them):
+
 ```bash
-dvc pull
+dvc remote modify gdrive --local gdrive_client_id "<client id>"
+dvc remote modify gdrive --local gdrive_client_secret "<client secret>"
+dvc pull          # a browser opens once for Google sign-in
 ```
 
 ### 3. Set environment variables
@@ -88,7 +96,7 @@ Without a TMDB key the pipeline still runs: it skips the TMDB lookup and uses th
 
 ### 4. Start the services
 
-With Docker Desktop running (the first build takes a few minutes):
+With Docker running (Docker Desktop, or `colima start` on a Mac; the first build takes a few minutes):
 
 ```bash
 docker compose up --build        # add -d to run in the background
