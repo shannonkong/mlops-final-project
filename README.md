@@ -2,8 +2,6 @@
 
 Predicting whether a title in this week's Netflix global Top 10 will still be in the Top 10 next week, built as a fully automated, reproducible MLOps pipeline: data ingestion and versioning, automated training with experiment tracking, a containerized prediction API, and drift monitoring.
 
-> **Status:** work in progress. Sections marked _TODO_ are filled in as each phase is completed.
-
 ---
 
 ## Problem statement
@@ -102,14 +100,35 @@ With Docker running (Docker Desktop, or `colima start` on a Mac; the first build
 docker compose up --build        # add -d to run in the background
 ```
 
-A new MLflow server starts empty. A model appears in its registry once the weekly flow, or
-`python -m src.train`, registers one that beats the baseline (it gets the alias `champion`).
-The `api` service starts without a model and answers `503` until a champion exists. After training,
-tell it to load the newest champion:
+A new MLflow server starts empty, so the API has no model yet (it answers `503`) and the
+monitoring dashboard has nothing to compare against. On a fresh setup, run these once, in order:
 
-```bash
-curl -X POST http://127.0.0.1:8000/model/reload                 # or: docker compose restart api
-```
+1. **Train a champion.** In the Prefect UI (http://localhost:4200), go to
+   **Deployments → netflix-top10-weekly / weekly → Run**, or:
+
+   ```bash
+   docker compose exec pipeline python -m flows.weekly_flow --no-dvc
+   ```
+
+   When every task is green, MLflow (http://localhost:5000) shows the model `netflix-survival`
+   with the alias `champion` (registered only if it beats the baseline).
+2. **Load it in the API:**
+
+   ```bash
+   curl -X POST http://127.0.0.1:8000/model/reload    # Windows PowerShell: curl.exe -X POST ...
+   ```
+
+   or `docker compose restart api`. Check http://localhost:8000/docs: `GET /model` shows the version.
+3. **Build the monitoring reference set** (once per champion):
+
+   ```bash
+   docker compose exec pipeline python -m monitoring.build_reference
+   ```
+4. **Score the clean holdout:** open the dashboard (http://localhost:8501) and click
+   **Send clean holdout** in the sidebar. The panels fill in, and the scenario buttons are ready for drift demos.
+
+The MLflow and Prefect data live in Docker volumes, so after `docker compose down` and `up` again
+these steps aren't needed; repeat steps 2–4 only when a new champion is promoted.
 
 To try the API without a trained model, serve the rank baseline instead:
 `MODEL_SOURCE=dummy docker compose up --build`.
@@ -236,16 +255,10 @@ Every prediction is saved as a parquet file, one file per request, with 17 colum
 `model_version` and `endpoint`. Rejected requests (422) and requests that find no model (503)
 are not logged.
 
-- **Under Docker Compose** the files are in the `prediction-logs` volume, at `/app/logs/predictions`
-  inside the `api` container. A monitoring container can mount that volume (`prediction-logs:/app/logs:ro`).
-  To read them from your own computer, copy them out first:
-
-  ```bash
-  mkdir -p monitoring/logs
-  docker compose cp api:/app/logs/predictions monitoring/logs/predictions_copy
-  ```
-
-  then `pandas.read_parquet("monitoring/logs/predictions_copy")` reads them all as one table.
+- **Under Docker Compose** the `api` container writes to `/app/logs/predictions`, which Compose
+  mounts from `./monitoring/logs` on your computer, so the files appear in
+  `monitoring/logs/predictions/` (gitignored). `pandas.read_parquet("monitoring/logs/predictions")`
+  reads them all as one table.
 - **Running the API without Docker** (`uvicorn api.main:app`) writes to `monitoring/logs/predictions/`.
 
 ## Monitoring and drift testing
@@ -314,8 +327,8 @@ ruff check .
 ## Contributing
 
 - Each team member works on their own branch.
-- All changes reach `main` through a pull request with at least one approving review.
-- CI (lint, tests, Docker build) must pass before merging.
+- All changes reach `main` through a pull request; direct pushes to `main` are blocked.
+- CI (lint, tests, Docker builds) must pass before merging.
 
 ## Team
 

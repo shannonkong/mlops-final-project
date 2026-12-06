@@ -13,10 +13,18 @@ Steps, in order:
 
 The 20-week holdout (holdout.parquet) is never read here: it belongs to Phase 5.
 
+Feature sets:
+    v1.0       FEATURE_COLUMNS (12 Netflix-only features): the default, and what the API serves
+    v1.1-tmdb  FEATURE_COLUMNS + TMDB_FEATURE_COLUMNS (from prepare.py with the TMDB titles table)
+Both are logged to the same experiment with a ``feature_set`` param and tag, so the two can be
+compared side by side in the MLflow UI. A v1.1-tmdb model is never made ``champion``: the API only
+accepts the 12 v1.0 features, so at most it is registered as ``challenger``.
+
 Usage (from the repo root, with the MLflow server running):
     python -m src.train                    # 60-second search, registers if it wins
     python -m src.train --time-budget 600  # longer search for the final model
     python -m src.train --no-register      # experiment only, never touches the registry
+    python -m src.train --with-tmdb --no-register   # v1.1-tmdb experiment
 
 The Prefect flow calls ``main()`` with no arguments.
 """
@@ -47,7 +55,7 @@ from sklearn.model_selection import TimeSeriesSplit
 from sklearn.pipeline import Pipeline
 
 from src.baseline import rank_score
-from src.features import FEATURE_COLUMNS, LABEL
+from src.features import FEATURE_COLUMNS, LABEL, TMDB_FEATURE_COLUMNS
 from src.ingest import REPO_ROOT
 from src.validate import METRIC_SWITCH
 
@@ -61,6 +69,18 @@ ESTIMATORS = ["lgbm", "lrl2", "rf"]
 TIME_BUDGET = 60  # seconds; raise it for the final model
 N_SPLITS = 5
 SEED = 42
+
+FEATURE_SET_V1 = "v1.0"
+FEATURE_SET_TMDB = "v1.1-tmdb"
+TMDB_COLUMNS = FEATURE_COLUMNS + TMDB_FEATURE_COLUMNS
+
+
+def feature_set_name(columns: list[str]) -> str:
+    if columns == FEATURE_COLUMNS:
+        return FEATURE_SET_V1
+    if columns == TMDB_COLUMNS:
+        return FEATURE_SET_TMDB
+    return "custom"
 
 
 # --------------------------------------------------------------------------------------------
@@ -116,13 +136,16 @@ def baseline_cv_score(df: pd.DataFrame, splitter: WeekTimeSeriesSplit) -> float:
     return float(np.mean(scores))
 
 
-def out_of_fold_scores(estimator, df: pd.DataFrame, splitter: WeekTimeSeriesSplit) -> pd.Series:
+def out_of_fold_scores(
+    estimator, df: pd.DataFrame, splitter: WeekTimeSeriesSplit, columns: list[str] | None = None
+) -> pd.Series:
     """Refit the chosen model on each fold's training weeks and predict its validation weeks.
 
     Used only for reporting (pre/post metric-switch breakdown); the gate uses FLAML's own score.
     Rows that are never in a validation fold (the earliest weeks) are left out.
+    ``columns``: the columns the model was fitted on (default FEATURE_COLUMNS).
     """
-    X, y = df[FEATURE_COLUMNS], df[LABEL].astype(int)
+    X, y = df[columns or FEATURE_COLUMNS], df[LABEL].astype(int)
     preds = {}
     for train_idx, val_idx in splitter.split(df):
         model = clone(estimator).fit(X.iloc[train_idx], y.iloc[train_idx])
@@ -174,15 +197,16 @@ def log_trials_as_child_runs(trial_log: Path) -> int:
 # --------------------------------------------------------------------------------------------
 # Model artifact
 # --------------------------------------------------------------------------------------------
-def build_pipeline(estimator, X: pd.DataFrame) -> Pipeline:
-    """One sklearn Pipeline: keep only FEATURE_COLUMNS (in a fixed order), then predict.
+def build_pipeline(estimator, X: pd.DataFrame, columns: list[str] | None = None) -> Pipeline:
+    """One sklearn Pipeline: keep only the model's columns (in a fixed order), then predict.
 
     Serving can send the whole feature-table row (ids, extra columns, any column order) and the
     pipeline applies exactly the steps used in training. ``estimator`` is already fitted by FLAML,
-    so only the column selector is fitted here.
+    so only the column selector is fitted here. ``columns`` defaults to FEATURE_COLUMNS; pass the
+    columns FLAML actually fitted on, since it drops columns that hold a single value.
     """
     select = ColumnTransformer(
-        [("features", "passthrough", FEATURE_COLUMNS)],
+        [("features", "passthrough", columns or FEATURE_COLUMNS)],
         remainder="drop",
         verbose_feature_names_out=False,
     ).set_output(transform="pandas")  # keep column names so the model sees what it was trained on
@@ -219,12 +243,15 @@ def register_if_better(
     baseline_score: float,
     model_name: str = MODEL_NAME,
     client: MlflowClient | None = None,
+    feature_set: str = FEATURE_SET_V1,
+    champion_allowed: bool = True,
 ) -> dict | None:
     """The registry gate. Returns the new version's details, or None if the model didn't win.
 
     MLflow numbers versions 1, 2, 3...; the semantic version lives in the ``semver`` tag.
     The first registered version becomes ``champion``. Later winners become ``challenger``:
     replacing the champion is a separate, deliberate step (after checking on fresh weeks).
+    ``champion_allowed=False`` (v1.1-tmdb models, which the API can't serve) always gives ``challenger``.
     """
     if not model_score > baseline_score:
         logger.info("Gate: model %.4f <= baseline %.4f, not registering", model_score, baseline_score)
@@ -232,10 +259,11 @@ def register_if_better(
 
     client = client or MlflowClient()
     semver = _next_semver(client, model_name)
-    alias = "challenger" if _has_champion(client, model_name) else "champion"
+    alias = "champion" if champion_allowed and not _has_champion(client, model_name) else "challenger"
 
     mv = mlflow.register_model(model_uri, model_name)
     client.set_model_version_tag(model_name, mv.version, "semver", semver)
+    client.set_model_version_tag(model_name, mv.version, "feature_set", feature_set)
     client.set_model_version_tag(model_name, mv.version, "val_pr_auc", f"{model_score:.4f}")
     client.set_model_version_tag(model_name, mv.version, "baseline_val_pr_auc", f"{baseline_score:.4f}")
     client.set_registered_model_alias(model_name, alias, mv.version)
@@ -266,19 +294,29 @@ def train(
     experiment_name: str = EXPERIMENT_NAME,
     model_name: str = MODEL_NAME,
     max_iter: int | None = None,
+    feature_columns: list[str] | None = None,
 ) -> TrainResult:
     """Run the AutoML search inside one MLflow run, log the Pipeline, and apply the registry gate.
 
     Uses whatever MLflow tracking URI is already set (``main`` sets it from the environment).
+    ``feature_columns`` defaults to FEATURE_COLUMNS (v1.0); TMDB_COLUMNS gives the v1.1-tmdb run.
     """
     metadata = metadata or {}
+    columns = list(feature_columns or FEATURE_COLUMNS)
+    feature_set = feature_set_name(columns)
+    missing = [c for c in columns if c not in train_df.columns]
+    if missing:
+        raise ValueError(f"train data has no {missing[:5]}{'...' if len(missing) > 5 else ''}: "
+                         "rerun src.prepare (with the TMDB titles table for TMDB features)")
     df = train_df.sort_values("week", kind="stable").reset_index(drop=True)
-    X, y = df[FEATURE_COLUMNS], df[LABEL].astype(int)
+    X, y = df[columns], df[LABEL].astype(int)
     splitter = WeekTimeSeriesSplit(df["week"], n_splits=n_splits)
     val_weeks = df["week"].iloc[np.concatenate([v for _, v in splitter.split(df)])]
 
     mlflow.set_experiment(experiment_name)
-    with mlflow.start_run(run_name="flaml-automl") as run:
+    run_name = "flaml-automl" if feature_set == FEATURE_SET_V1 else f"flaml-automl-{feature_set}"
+    with mlflow.start_run(run_name=run_name) as run:
+        mlflow.set_tag("feature_set", feature_set)
         mlflow.log_params(
             {
                 "source_snapshot": metadata.get("source_snapshot", "unknown"),
@@ -288,7 +326,9 @@ def train(
                 "val_weeks": f"{val_weeks.min().date()} to {val_weeks.max().date()}",
                 "cv": f"expanding window, {n_splits} folds of whole weeks",
                 "time_budget_s": time_budget,
-                "feature_columns": json.dumps(FEATURE_COLUMNS),
+                "feature_set": feature_set,
+                "n_features": len(columns),
+                "feature_columns": json.dumps(columns),
             }
         )
 
@@ -319,8 +359,10 @@ def train(
         model_score = 1 - automl.best_loss
         baseline_score = baseline_cv_score(df, splitter)
         estimator = automl.model.estimator  # the fitted sklearn/LightGBM model, retrained on all weeks
+        # FLAML drops columns that hold a single value; the pipeline must select exactly what it kept
+        used = [str(c) for c in automl.feature_names_in_]
 
-        pipeline = build_pipeline(estimator, X)
+        pipeline = build_pipeline(estimator, X, used)
         # Guard: the Pipeline must give the same answers as FLAML's own predict_proba.
         if not np.allclose(pipeline.predict_proba(df)[:, 1], automl.predict_proba(X)[:, 1]):
             raise RuntimeError("Pipeline predictions differ from FLAML's; check FLAML's preprocessing")
@@ -330,15 +372,16 @@ def train(
         mlflow.log_metrics(
             {
                 "n_trials": n_trials,
+                "n_features_used": len(used),
                 "val_pr_auc": model_score,
                 "baseline_val_pr_auc": baseline_score,
                 "val_pr_auc_lift": model_score - baseline_score,
                 "baseline_train_pr_auc": metadata.get("baseline_train", {}).get("pr_auc", np.nan),
-                **period_metrics(df, out_of_fold_scores(estimator, df, splitter)),
+                **period_metrics(df, out_of_fold_scores(estimator, df, splitter, used)),
             }
         )
 
-        example = X.head(5)
+        example = X[used].head(5)
         model_info = mlflow.sklearn.log_model(
             sk_model=pipeline,
             name="model",
@@ -352,7 +395,10 @@ def train(
 
         registered = None
         if register:
-            registered = register_if_better(model_info.model_uri, model_score, baseline_score, model_name)
+            registered = register_if_better(
+                model_info.model_uri, model_score, baseline_score, model_name,
+                feature_set=feature_set, champion_allowed=feature_set == FEATURE_SET_V1,
+            )
         mlflow.set_tags(
             {
                 "gate": "registered" if registered else ("skipped" if not register else "rejected"),
@@ -372,25 +418,37 @@ def train(
     return result
 
 
-def main(time_budget: float = TIME_BUDGET, register: bool = True) -> TrainResult:
-    """Train on data/processed/ with default settings. Callable with no arguments (Prefect flow)."""
+def main(time_budget: float = TIME_BUDGET, register: bool = True, with_tmdb: bool = False) -> TrainResult:
+    """Train on data/processed/ with default settings. Callable with no arguments (Prefect flow).
+
+    ``with_tmdb=True`` trains the v1.1-tmdb experiment (FEATURE_COLUMNS + TMDB_FEATURE_COLUMNS).
+    """
     load_dotenv(REPO_ROOT / ".env")
     mlflow.set_tracking_uri(os.getenv("MLFLOW_TRACKING_URI", DEFAULT_TRACKING_URI))
     train_df = pd.read_parquet(PROCESSED_DIR / "train.parquet")
     metadata = json.loads((PROCESSED_DIR / "metadata.json").read_text())
     if metadata["feature_columns"] != FEATURE_COLUMNS:
         raise ValueError("metadata.json feature list differs from FEATURE_COLUMNS; rerun src.prepare")
-    return train(train_df, metadata, time_budget=time_budget, register=register)
+    columns = FEATURE_COLUMNS
+    if with_tmdb:
+        if metadata.get("tmdb_feature_columns") != TMDB_FEATURE_COLUMNS:
+            raise ValueError("metadata.json has no (or outdated) TMDB features: run python -m src.tmdb, "
+                             "then python -m src.prepare")
+        columns = TMDB_COLUMNS
+    return train(train_df, metadata, time_budget=time_budget, register=register, feature_columns=columns)
 
 
 def _cli() -> None:
     parser = argparse.ArgumentParser(description="FLAML search + MLflow tracking + registry gate.")
     parser.add_argument("--time-budget", type=float, default=TIME_BUDGET, help="Search time in seconds")
     parser.add_argument("--no-register", action="store_true", help="Never register, just log the run")
+    parser.add_argument("--with-tmdb", action="store_true",
+                        help="v1.1-tmdb experiment: add the TMDB features (never becomes champion)")
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    r = main(time_budget=args.time_budget, register=not args.no_register)
+    r = main(time_budget=args.time_budget, register=not args.no_register, with_tmdb=args.with_tmdb)
+    print(f"Feature set:    {FEATURE_SET_TMDB if args.with_tmdb else FEATURE_SET_V1}")
     print(f"Best estimator: {r.best_estimator}")
     print(f"Val PR-AUC:     model {r.model_score:.4f} vs baseline {r.baseline_score:.4f} (same weeks)")
     print(f"Registered:     {r.registered or 'no'}")
