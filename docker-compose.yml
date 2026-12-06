@@ -22,9 +22,9 @@ services:
       mlflow server --host 0.0.0.0 --port 5000
       --backend-store-uri sqlite:////mlflow/mlflow.db
       --artifacts-destination /mlflow/artifacts
-      --allowed-hosts "mlflow,mlflow:5000,localhost,localhost:5000,127.0.0.1,127.0.0.1:5000"
+      --allowed-hosts "mlflow,mlflow:5000,localhost,localhost:5000,127.0.0.1,127.0.0.1:5000,localhost:${MLFLOW_PORT:-5000},127.0.0.1:${MLFLOW_PORT:-5000}"
     ports:
-      - "5000:5000"
+      - "${MLFLOW_PORT:-5000}:5000"   # host port; set MLFLOW_PORT in .env if 5000 is taken (macOS AirPlay)
     volumes:
       - mlflow-data:/mlflow
     healthcheck:
@@ -58,8 +58,12 @@ services:
       TMDB_CACHE_DIR: /app/data/external/tmdb_cache  # overrides a Windows path in .env
       OPENBLAS_NUM_THREADS: "1"   # avoids OpenBLAS's per-core buffer failure in Docker
       MKL_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"        # same failure through OpenMP
+      LOKY_MAX_CPU_COUNT: "2"     # joblib workers for FLAML's logistic regression: with 14 cores, 14 worker
+                                  # processes each loading OpenBLAS exhaust the Docker VM's memory
     volumes:
       - ./data:/app/data
+      - ./monitoring:/app/monitoring   # the weekly flow's monitor step reads the reference and scored batches here
     depends_on:
       mlflow:
         condition: service_healthy
@@ -72,7 +76,7 @@ services:
   api:
     build: ./api
     ports:
-      - "8000:8000"
+      - "${API_PORT:-8000}:8000"      # host port; set API_PORT in .env if 8000 is taken
     environment:
       MLFLOW_TRACKING_URI: http://mlflow:5000
       MODEL_URI: models:/netflix-survival@champion   # serve whichever version is champion
@@ -85,14 +89,29 @@ services:
       mlflow:
         condition: service_healthy
 
-  # --- Added when the monitoring teammate's dashboard is ready --------------------------------
-  # monitoring:
-  #   build: ./monitoring
-  #   ports:
-  #     - "8501:8501"
-  #   volumes:
-  #     - ./data:/app/data:ro
-  #     - prediction-logs:/app/logs:ro
+  # --- Monitoring dashboard (monitoring/Dockerfile) ------------------------------------------
+  # http://localhost:8501. Shows the Evidently drift and performance results for every scored batch
+  # and has demo buttons that send the holdout (clean or corrupted) through the api service.
+  # Reads and writes ./monitoring on your machine (scored batches, reports, reference set).
+  monitoring:
+    build:
+      context: .
+      dockerfile: monitoring/Dockerfile
+    ports:
+      - "${DASHBOARD_PORT:-8501}:8501"   # host port; set DASHBOARD_PORT in .env if 8501 is taken
+    environment:
+      API_URL: http://api:8000
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+    volumes:
+      - ./data:/app/data:ro
+      - ./monitoring:/app/monitoring
+    depends_on:
+      - api
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8501/_stcore/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
 
 volumes:
   mlflow-data:

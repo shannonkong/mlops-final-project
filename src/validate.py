@@ -70,12 +70,17 @@ def _runtime_and_views_present_after_switch(df: pd.DataFrame) -> bool:
     return bool(after["runtime"].notna().all() and after["weekly_views"].notna().all())
 
 
-def _zero_runtime_share_is_normal(df: pd.DataFrame) -> bool:
-    """Soft check: a jump in zero runtimes suggests a broken upstream field."""
+def zero_runtime_share(df: pd.DataFrame) -> float:
+    """Share of post-switch rows whose runtime is 0 (the value the soft check and alert R11 look at)."""
     after = df[df["week"] >= METRIC_SWITCH]
     if after.empty:
-        return True
-    return float((after["runtime"] == 0).mean()) <= MAX_ZERO_RUNTIME_SHARE
+        return 0.0
+    return float((after["runtime"] == 0).mean())
+
+
+def _zero_runtime_share_is_normal(df: pd.DataFrame) -> bool:
+    """Soft check: a jump in zero runtimes suggests a broken upstream field."""
+    return zero_runtime_share(df) <= MAX_ZERO_RUNTIME_SHARE
 
 
 # --- Schema ------------------------------------------------------------------

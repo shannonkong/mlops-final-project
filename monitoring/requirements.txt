@@ -1,0 +1,14 @@
+# Libraries for the monitoring dashboard image only (the full project list is in the root requirements.txt).
+# pandas, numpy, pyarrow and scikit-learn match the API's pins so the scored tables read the same way.
+pandas==3.1.2
+numpy==2.5.5
+pyarrow==26.0.1
+scikit-learn==1.9.1
+pandera==0.36.0
+evidently==0.7.23
+streamlit==1.68.0
+altair==6.3.0
+mlflow-skinny==3.18.0     # registry client only: reads the champion's val_pr_auc tag
+requests
+python-dotenv
+openpyxl==3.1.5           # src.ingest reads the raw snapshot for the raw-level scenarios

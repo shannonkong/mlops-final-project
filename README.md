@@ -119,7 +119,7 @@ To try the API without a trained model, serve the rank baseline instead:
 | MLflow UI | http://localhost:5000 |
 | Prefect UI | http://localhost:4200 |
 | Prediction API docs | http://localhost:8000/docs |
-| Monitoring dashboard | _TODO_ |
+| Monitoring dashboard | http://localhost:8501 |
 
 The `pipeline` container serves the weekly flow on its schedule (Tuesdays 12:00 Chicago time). The containers read and write the `./data` folder on your machine, so DVC keeps working from your normal terminal.
 
@@ -132,6 +132,17 @@ Stop everything with `docker compose down`. Don't add `-v`: that deletes the MLf
   System Settings, General, AirDrop & Handoff, AirPlay Receiver, then run `docker compose down` and
   `docker compose up -d`. Use `127.0.0.1` rather than `localhost` in URLs and in `.env`.
 - **`pytest` or `src.train` fails with `libomp.dylib` / XGBoost errors.** Run `brew install libomp`.
+- **A host port is already in use** (port 5000 by AirPlay, or 8000 by another Docker project). Instead of
+  stopping the other program, pick different host ports in `.env`; the defaults stay 5000 and 8000:
+
+  ```
+  MLFLOW_PORT=5001
+  API_PORT=8010
+  DASHBOARD_PORT=8502          # only if 8501 is taken as well
+  MLFLOW_TRACKING_URI=http://127.0.0.1:5001
+  ```
+
+  The containers keep talking to each other on the internal ports, so nothing else changes.
 
 ## Running the pipeline
 
@@ -142,7 +153,7 @@ The Prefect flow in `flows/weekly_flow.py` runs every step in order:
 3. **prepare**: Pandera validation → clean → features → time split → rank baseline → `data/processed/`
 4. **dvc**: `dvc add` + `dvc push` the new data versions
 5. **train**: FLAML AutoML with MLflow tracking; the model is registered only if it beats the baseline's PR-AUC on the same validation weeks
-6. **monitor**: drift report (_TODO: once `src/monitor.py` exists_)
+6. **monitor**: Evidently drift and performance reports on the newest scored batch, plus the alert rules (see below)
 7. **report**: a run summary in the Prefect UI (**Artifacts** tab)
 
 ### With Docker
@@ -239,7 +250,59 @@ are not logged.
 
 ## Monitoring and drift testing
 
-_TODO: describe the clean baseline validation, the drift scenarios in `monitoring/corrupt.py`, and what caught each one._
+The design, alert rules, scenario table and results live in [monitoring/PLAN.md](monitoring/PLAN.md).
+In short: the training data (with out-of-fold champion predictions) is the reference, every batch
+sent through the API is scored against it with Evidently, and 13 alert rules in three tiers
+(NOTICE, WARNING, CRITICAL) turn the report numbers into actions.
+
+| Piece | File | What it does |
+| --- | --- | --- |
+| Reference set | `monitoring/build_reference.py` | Training rows + out-of-fold champion predictions → `monitoring/reference/` |
+| Clean validation | `monitoring/validate_holdout.py` | Sends the 20 holdout weeks to `/predict/batch`, one request per week; records rejections → `monitoring/logs/scored/` |
+| Drift scenarios | `monitoring/corrupt.py` | Six corruptions of the holdout (and two of the raw snapshot), one function each |
+| Reports and rules | `src/monitor.py`, `src/alerts.py` | Evidently data drift, prediction drift and classification reports; alert rules; `history.parquet`, `alerts.jsonl`, optional GitHub issue |
+| Dashboard | `monitoring/dashboard.py` | Streamlit page (live refresh) with demo buttons for the clean run and every scenario |
+| Weekly flow | `flows/weekly_flow.py` | The `monitor` task runs after training and passes the zero-runtime share and TMDB match rate to the rules |
+
+### Running it
+
+With the services up (`docker compose up -d`) and a champion registered:
+
+```bash
+python -m monitoring.build_reference            # once per champion; needs MLflow
+python -m monitoring.validate_holdout           # clean baseline through the API
+python -m monitoring.validate_holdout --scenario break_lag_join   # or any name in corrupt.SCENARIOS
+python -m src.monitor                           # reports + alerts for the newest scored batch
+python -m monitoring.corrupt --raw zero_runtimes  # raw-level scenarios, caught by Pandera
+```
+
+Or open the dashboard at http://localhost:8501 and press the buttons: each one does the same
+scoring and monitoring from inside the `monitoring` container. Reports land in
+`monitoring/reports/<batch_id>/` (three Evidently HTML files and a `summary.json`); the batch
+history and the alert log are next to them.
+
+### What the clean baseline showed
+
+The holdout (800 titles, 20 weeks) went through the deployed API with no rejections. PR-AUC was
+0.9028 against the champion's validation score of 0.9143 and the rank-rule baseline of 0.8237 on
+the same rows. Prediction drift and calibration stayed inside their bands. One feature,
+`weeks_in_top_10`, drifted because of a record 69-week run in the holdout; that is a genuine
+novelty and raises a NOTICE, nothing more.
+
+### What caught each corruption
+
+| Scenario | What it simulates | Caught by |
+| --- | --- | --- |
+| `break_lag_join` | Lag features joined to the wrong week | Evidently drift on 4 features at once, prediction drift, performance drop → CRITICAL |
+| `swap_list_flags` | `is_tv` and `is_english` swapped (values valid, wrong) | Performance rule only (univariate drift is blind to a swap) → WARNING |
+| `hours_to_views` | Hours replaced by views (the June 2023 metric switch) | Drift on the hours features, prediction drift → CRITICAL |
+| `rank_out_of_bounds` | Rank 11 | Pydantic rejects the affected weeks; rejection-rate rule → CRITICAL |
+| `rename_column` | Schema change | Pydantic rejects every request → CRITICAL |
+| `inject_nan` | Missing values | Pydantic rejects the affected weeks → CRITICAL |
+| `zero_runtimes` (raw) | Broken upstream runtime field | Pandera soft check warns; alert R11 in the weekly flow |
+| `unseen_category` (raw) | A new list name | Pandera hard failure; the flow stops before features |
+
+The full numbers are in section 7 of `monitoring/PLAN.md`.
 
 ## Running tests
 
@@ -261,4 +324,4 @@ ruff check .
 | _TODO_ | Data lead |
 | _TODO_ | Modeling lead |
 | _TODO_ | Serving lead |
-| _TODO_ | Monitoring lead |
+| Leyi Xu | Monitoring lead |

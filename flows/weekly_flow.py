@@ -7,7 +7,8 @@ Steps, in order (each is a Prefect task, so the UI shows which one failed and it
     3. prepare    validate -> clean -> features -> time split -> baseline -> data/processed/
     4. dvc        dvc add the raw, TMDB and processed data, then dvc push (retries: network)
     5. train      FLAML search + MLflow tracking + registry gate (src/train.py)
-    6. monitor    drift report (src/monitor.py, once a teammate adds it with a no-argument main())
+    6. monitor    Evidently drift and performance reports on the newest scored batch (src/monitor.py),
+                  plus the pipeline-level alert rules (zero runtimes, TMDB match rate)
     7. report     a summary table in the Prefect UI (Artifacts tab)
 
 Netflix publishes the Top 10 on Tuesdays, so the schedule runs every Tuesday at noon Chicago time.
@@ -146,23 +147,51 @@ def train_task(time_budget: float, register: bool) -> dict:
     return result
 
 
+def pipeline_signals(metadata: dict, tmdb_summary: dict | None) -> dict:
+    """The two numbers only the flow knows, for the monitor's alert rules R11 and R12."""
+    return {
+        "zero_runtime_share": metadata.get("zero_runtime_share"),
+        "tmdb_match_rate": tmdb_summary.get("match_rate") if tmdb_summary else None,
+    }
+
+
 @task(name="monitor")
-def monitor_task():
-    """Run the drift report if src/monitor.py exists; until then, a no-op."""
+def monitor_task(signals: dict | None = None) -> dict | None:
+    """Run src/monitor.py on the newest scored batch; a no-op if the module is missing.
+
+    The monitor reports ``status: skipped`` (not a failure) when there is no reference set or no
+    scored batch, so a fresh clone still gets through the flow.
+    """
     logger = get_run_logger()
     if importlib.util.find_spec(MONITOR_MODULE) is None:
-        logger.info("No %s yet: monitoring step skipped", MONITOR_MODULE)
+        logger.info("No %s: monitoring step skipped", MONITOR_MODULE)
         return None
     module = importlib.import_module(MONITOR_MODULE)
     if not hasattr(module, "main"):
         logger.warning("%s has no main(): monitoring step skipped", MONITOR_MODULE)
         return None
-    return module.main()
+    result = module.main(pipeline=signals or {})
+    if result.get("status") == "ok":
+        logger.info("Monitoring: batch %s, alert level %s (%s)", result["batch_id"], result["alert_level"], result["alerts"])
+    else:
+        logger.warning("Monitoring skipped: %s", result.get("reason"))
+    return result
 
 
 # =============================================================================
 # Report
 # =============================================================================
+
+
+def monitoring_line(monitoring: dict | None) -> str:
+    """One cell for the report table from what monitor_task returned."""
+    if not monitoring:
+        return "skipped (no src/monitor.py)"
+    if monitoring.get("status") != "ok":
+        return f"skipped ({monitoring.get('reason', 'no reason given')})"
+    return (f"batch {monitoring['batch_id']}: alert level **{monitoring['alert_level']}**, "
+            f"{monitoring['drifted_features']} features drifted, PR-AUC {monitoring['pr_auc']}, "
+            f"alerts: {monitoring['alerts']}")
 
 
 def build_report(metadata: dict, tmdb_summary: dict | None, train_result: dict | None, monitoring) -> str:
@@ -194,7 +223,7 @@ def build_report(metadata: dict, tmdb_summary: dict | None, train_result: dict |
                      if r else "not registered"))
     else:
         rows.append(("Training", "skipped"))
-    rows.append(("Monitoring", "skipped (not built yet)" if monitoring is None else str(monitoring)))
+    rows.append(("Monitoring", monitoring_line(monitoring)))
     table = "\n".join(f"| {k} | {v} |" for k, v in rows)
     return f"# Weekly pipeline run\n\n| Step | Result |\n|---|---|\n{table}\n"
 
@@ -226,7 +255,7 @@ def weekly_flow(
         dvc_add_task()
         dvc_push_task()
     train_result = train_task(time_budget, register_model) if train_model else None
-    monitoring = monitor_task()
+    monitoring = monitor_task(pipeline_signals(metadata, tmdb_summary))
 
     report = build_report(metadata, tmdb_summary, train_result, monitoring)
     create_markdown_artifact(key="weekly-report", markdown=report, description="Summary of this week's run")

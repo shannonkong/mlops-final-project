@@ -42,3 +42,7 @@ jobs:
       # 6. Prove the API's Docker image still builds
       - name: Build Docker image
         run: docker build -t netflix-survival-api ./api
+
+      # 7. And the monitoring dashboard's (built from the repo root: it copies src/ and monitoring/)
+      - name: Build monitoring image
+        run: docker build -f monitoring/Dockerfile -t netflix-survival-monitoring .

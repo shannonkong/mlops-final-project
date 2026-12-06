@@ -42,7 +42,7 @@ from src.clean import clean, runtime_source_summary
 from src.features import FEATURE_COLUMNS, LABEL, TMDB_FEATURE_COLUMNS, build_features, time_split
 from src.ingest import REPO_ROOT, latest_snapshot, load_raw
 from src.tmdb import TITLES_PATH, titles_schema
-from src.validate import validate
+from src.validate import validate, zero_runtime_share
 
 logger = logging.getLogger(__name__)
 
@@ -120,6 +120,7 @@ def prepare(
         "tmdb_feature_columns": TMDB_FEATURE_COLUMNS if titles is not None else [],
         "tmdb": _tmdb_summary(features, titles, Path(titles_path)) if titles is not None else None,
         "runtime_sources": {k: int(v) for k, v in runtime_source_summary(cleaned).items()},
+        "zero_runtime_share": round(zero_runtime_share(validated), 4),  # read by the monitoring step (alert R11)
         "views_sources": {k: int(v) for k, v in cleaned["views_source"].value_counts().items()},
         "baseline_train": baseline,
     }
