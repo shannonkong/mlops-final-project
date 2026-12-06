@@ -5,6 +5,9 @@
 data/
 mlruns/
 mlartifacts/
+monitoring/logs/
+monitoring/reports/
+monitoring/reference/
 notebooks/
 **/__pycache__
 .pytest_cache

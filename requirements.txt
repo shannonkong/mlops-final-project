@@ -34,8 +34,8 @@ uvicorn[standard]
 pydantic
 
 # --- Monitoring ---
-evidently
-streamlit          # optional: custom dashboard
+evidently==0.7.23   # pinned: the monitoring code uses the 0.7 API
+streamlit==1.68.0   # monitoring dashboard
 
 # --- Testing and code quality ---
 pytest
