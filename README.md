@@ -336,5 +336,5 @@ ruff check .
 | --- | --- |
 | _TODO_ | Data lead |
 | _TODO_ | Modeling lead |
-| _TODO_ | Serving lead |
+| Yin Wang| Serving lead |
 | Leyi Xu | Monitoring lead |
